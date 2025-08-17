@@ -5,39 +5,31 @@ namespace App\Http\Controllers;
 use App\Models\Product;
 use App\Models\Category;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class ProductController extends Controller
 {
     public function index(Request $request)
     {
-        $query = Product::select('id', 'name', 'price', 'image_url', 'category_id');
+        $cacheKey = 'products_' . md5(json_encode($request->query()));
 
-        if ($request->filled('category_id')) {
-            $query->where('category_id', $request->category_id);
-        }
+        $products = Cache::remember($cacheKey, now()->addMinutes(5), function () use ($request) {
+            return Product::select('id', 'name', 'price', 'image_url', 'category_id')
+                ->when($request->filled('category_id'), fn($q) => $q->category($request->category_id))
+                ->when($request->filled('search'), fn($q) => $q->search($request->search))
+                ->when($request->filled('min_price'), fn($q) => $q->minPrice($request->min_price))
+                ->when($request->filled('max_price'), fn($q) => $q->maxPrice($request->max_price))
+                ->sortBy($request->sort)
+                ->paginate(10);
+        });
 
-        if ($request->filled('search')) {
-            $query->where('name', 'like', '%' . $request->search . '%');
-        }
+        $products->appends($request->query());
 
-        if ($request->filled('min_price') && is_numeric($request->min_price)) {
-            $query->where('price', '>=', $request->min_price);
-        }
-
-        if ($request->filled('max_price') && is_numeric($request->max_price)) {
-            $query->where('price', '<=', $request->max_price);
-        }
-
-        if ($request->filled('sort')) {
-            $query->when($request->sort === 'name_asc', fn($q) => $q->orderBy('name', 'asc'))
-                ->when($request->sort === 'name_desc', fn($q) => $q->orderBy('name', 'desc'));
-        } else {
-            $query->orderBy('id', 'asc');
-        }
-
-        $products = $query->paginate(10)->appends($request->query());
-
-        $categories = Category::whereHas('products')->select('id', 'name')->get();
+        $categories = Cache::remember('categories_with_products', now()->addMinutes(10), function () {
+            return Category::whereHas('products')
+                ->select('id', 'name')
+                ->get();
+        });
 
         return view('products.index', compact('products', 'categories'));
     }
